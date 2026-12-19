@@ -49,18 +49,19 @@ Running everything on 12 local cores takes about 4 minutes for ingestion and abo
 
 - **The method finds the real droughts without being told about them.** 2023/24 is the worst season by far, reaching 63% of the region in March 2024. Zambia declared a national drought disaster in February 2024. 2018/19 and 2015/16, both known southern-African drought years, come next.
 - **Vegetation reacts to rain about 1 month later.** The correlation between the NDVI anomaly and the rainfall anomaly peaks at a 1-month lag (r = 0.31) and fades after that (0.25, 0.21).
-- **A fixed threshold doesn't work here.** The first version of this project flagged drought where NDVI < 0.35 and rain < 50 mm. Applied cell by cell, that rule flags about 50% of the region every September, which is just the normal dry season. It flags about 1% in March 2024, the worst drought in the record.
+- **Comparing with the local normal makes the difference.** The prototype's fixed rule (NDVI < 0.35 and rain < 50 mm) mostly follows the seasons: applied cell by cell, it marks about 50% of the region each September, when the land is naturally dry. The anomaly-based indices separate an unusual year from a usual season. They mark 63% of the region in March 2024, compared with 1% for the fixed rule.
 
-![Course rule vs anomaly-based drought](figures/old_vs_new.png)
+![Fixed rule vs anomaly-based drought](figures/old_vs_new.png)
 
-## Changes from the first (course) version
+## How the project grew
 
-The first version is in this repo's git history. Rebuilding it fixed these problems:
+The project started as a course prototype (May 2025, in this repo's git history). It built the core pipeline: CHIRPS rainfall and MODIS NDVI loaded with PySpark, merged by month, and checked against a drought rule. This version builds on that foundation:
 
-- **Wrong rainfall units.** CHIRPS values were divided by 10, but they are already in mm.
-- **Different areas.** Rainfall was averaged over all of Africa, but NDVI over one tile. Both now cover exactly the same cells.
-- **Mixed tiles.** The NDVI series switched between three MODIS tiles, so one "drought" was really a change of tile. Now every month uses the same tile.
-- **No history.** With 9 months of data, a dry season couldn't be told apart from a drought. Eleven years of data allow per-place, per-month baselines.
+- **Longer record:** from 9 months to 11 years (2015–2025), so each place can be compared with its own normal for that time of year.
+- **One consistent region:** every month uses the same MODIS tile, so changes over time come from the land itself rather than from a change of area.
+- **Pixel-level matching:** each 1 km NDVI pixel is paired with the rainfall cell it falls in, so vegetation and rain describe exactly the same ground. Rainfall is read directly in mm, as CHIRPS publishes it.
+- **Standard drought indices:** the first fixed threshold is replaced with VCI and a rainfall anomaly, the approach used in the drought-monitoring paper reviewed for the course.
+- **More Spark:** parallel file ingestion and about 190 million pixel rows, compared with about 12 million in the prototype.
 
 ## Run it
 
