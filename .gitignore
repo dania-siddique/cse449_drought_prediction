@@ -1,0 +1,21 @@
+# satellite data is downloaded separately (see README)
+*.tif
+*.tiff
+*.hdf
+*.zip
+data/
+*.csv
+
+# Spark / Python
+spark-*/
+spark-warehouse/
+metastore_db/
+derby.log
+__pycache__/
+.ipynb_checkpoints/
+.venv/
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
