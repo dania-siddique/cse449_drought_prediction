@@ -1,0 +1,11 @@
+pyspark>=4.0,<4.1
+numpy
+pandas
+pyarrow
+pyhdf
+tifffile
+matplotlib
+earthaccess
+pytest
+jupyter
+nbconvert

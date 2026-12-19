@@ -1,37 +1,101 @@
-# Drought Prediction from Satellite Data with PySpark
+# Drought Detection from Satellite Data with PySpark
 
 Course project for CSE449 (Distributed, Parallel and High-Performance Computing).
 
-The project combines two satellite products to flag drought periods over Africa, using Apache Spark for the large rainfall rasters:
+This project combines 11 years of satellite vegetation and rainfall data over Zambia. It uses Apache Spark to process about **190 million pixel records** and shows where and when drought hit.
 
-- **Rainfall:** CHIRPS 2.0, Africa 3-monthly totals, 0.05° grid (10 GeoTIFFs, May 2024 – Apr 2025)
-- **Vegetation:** MODIS MOD13A3 v061, monthly NDVI at 1 km (9 HDF4 tiles, Jul 2024 – Mar 2025)
+![VCI map, March 2023 vs March 2024](figures/vci_map.png)
 
-## Pipeline
+## Data
 
-1. **TIFF → CSV:** each CHIRPS raster is read with `tifffile`, no-data pixels are dropped, and the values are written to CSV.
-2. **Spark statistics:** all CSVs (about 12.4 million rows) are loaded into one Spark DataFrame. The notebook then computes `describe()`, an approximate median (`percentile_approx`) and the mode (`groupBy` + `count`).
-3. **Rainfall per period:** Spark pulls the period out of each filename (`input_file_name` + `regexp_extract`) and averages rainfall per 3-month window.
-4. **NDVI:** GDAL reads the NDVI subdataset from each HDF file, masks the fill value (-3000), applies the 0.0001 scale and averages each tile.
-5. **Drought flag:** NDVI and rainfall are merged on date. A month is flagged as drought when `NDVI < 0.35` and rainfall is below 50 mm. A severity score combines how far each value falls below its threshold.
+| | Product | Resolution | Coverage |
+|---|---|---|---|
+| Vegetation | MODIS **MOD13A3** v061, monthly NDVI | 1 km | tile h20v10: 10–20°S, 20.3–31.9°E (most of Zambia) |
+| Rainfall | **CHIRPS** v2.0, Africa monthly | 0.05° (≈5.5 km) | cut to the same tile |
+
+The period is Jan 2015 – Dec 2025: 132 months of each. That's 2.7 GB of HDF4 and 1.3 GB of GeoTIFF.
+
+## Method
+
+1. **Ingest (Spark, one task per file).** HDF4 and GeoTIFF files can't be read by Spark directly, so each Spark task opens one file with Python (`pyhdf`, `tifffile`) and writes it to Parquet. MODIS pixels flagged as cloudy or snowy are removed later using the product's pixel-reliability layer.
+2. **Same ground for both datasets.** Each 1 km MODIS pixel is converted from the sinusoidal projection to lat/lon and assigned to the 0.05° CHIRPS cell it falls in. Spark then averages about 30 pixels per cell (`groupBy`). The result is 41,562 cells × 132 months.
+3. **3-month rainfall.** A Spark window function sums each cell's rain over the current and previous 2 months.
+4. **Compare each place with its own history.** For every cell and calendar month (for example, all Marches from 2015 to 2025):
+   - **VCI** (Vegetation Condition Index) = 100 × (NDVI − min) / (max − min). VCI < 35 means vegetation stress.
+   - **SPA3** = (3-month rain − mean) / std. SPA3 < −1 means a rainfall deficit.
+   - **Drought** means both are true at once.
+5. **Summaries.** The pipeline produces the share of the region in drought each month, a rainy-season ranking and the lag between rain and vegetation.
+
+Running everything on 12 local cores takes about 4 minutes for ingestion and about 30 s for the analysis.
+
+## Results
+
+![Drought timeline](figures/drought_timeline.png)
+
+**Rainy seasons (Dec–Apr), ranked by the dataset:**
+
+| Season | Region in drought | Mean VCI | Mean SPA3 |
+|---|---|---|---|
+| **2023/24** | **31.1%** | 38.3 | −0.78 |
+| 2018/19 | 16.7% | 39.8 | −0.50 |
+| 2015/16 | 6.6% | 50.7 | −0.15 |
+| 2022/23 | 6.4% | 54.0 | −0.28 |
+| 2019/20 | 5.0% | 49.9 | −0.01 |
+| 2024/25 | 3.9% | 54.0 | −0.20 |
+| 2021/22 | 3.2% | 61.1 | 0.08 |
+| 2020/21 | 1.7% | 63.4 | 0.53 |
+| 2017/18 | 1.6% | 59.6 | 0.60 |
+| 2016/17 | 0.6% | 68.1 | 1.00 |
+
+- **The method finds the real droughts without being told about them.** 2023/24 is the worst season by far, reaching 63% of the region in March 2024. Zambia declared a national drought disaster in February 2024. 2018/19 and 2015/16, both known southern-African drought years, come next.
+- **Vegetation reacts to rain about 1 month later.** The correlation between the NDVI anomaly and the rainfall anomaly peaks at a 1-month lag (r = 0.31) and fades after that (0.25, 0.21).
+- **A fixed threshold doesn't work here.** The first version of this project flagged drought where NDVI < 0.35 and rain < 50 mm. Applied cell by cell, that rule flags about 50% of the region every September, which is just the normal dry season. It flags about 1% in March 2024, the worst drought in the record.
+
+![Course rule vs anomaly-based drought](figures/old_vs_new.png)
+
+## Changes from the first (course) version
+
+The first version is in this repo's git history. Rebuilding it fixed these problems:
+
+- **Wrong rainfall units.** CHIRPS values were divided by 10, but they are already in mm.
+- **Different areas.** Rainfall was averaged over all of Africa, but NDVI over one tile. Both now cover exactly the same cells.
+- **Mixed tiles.** The NDVI series switched between three MODIS tiles, so one "drought" was really a change of tile. Now every month uses the same tile.
+- **No history.** With 9 months of data, a dry season couldn't be told apart from a drought. Eleven years of data allow per-place, per-month baselines.
+
+## Run it
+
+You need Python 3.11+ and Java 17 (for Spark). Set `JAVA_HOME` to the Java folder.
+
+```bash
+python -m venv .venv
+.venv/Scripts/pip install -r requirements.txt        # .venv/bin/pip on Linux/macOS
+
+python scripts/download_chirps.py 2015 2025          # ~1.3 GB, no account needed
+# MODIS needs a free NASA Earthdata account (https://urs.earthdata.nasa.gov); log in once:
+python -c "import earthaccess; earthaccess.login(strategy='interactive', persist=True)"
+python scripts/download_modis.py 2015 2025 h20v10    # ~2.7 GB
+
+jupyter nbconvert --to notebook --execute --inplace notebook/drought_pipeline.ipynb
+python -m pytest                                     # 12 tests
+```
+
+On Windows, Spark reads Parquet from a list of file paths, not a folder (see `read_parquet_dir`), so no `winutils.exe` is needed. A different MODIS tile works the same way: change the tile in both scripts and in the notebook.
 
 ## Repository layout
 
 ```
-notebook/drought_pipeline.ipynb    Colab notebook (Tasks 2–4), outputs included
-report/drought_prediction_report.docx
+scripts/      download_chirps.py, download_modis.py
+src/drought/  grid.py (MODIS ↔ CHIRPS grid), ingest.py (file → Parquet), pipeline.py (Spark steps), spark.py
+notebook/     drought_pipeline.ipynb (executed, with all figures)
+figures/      PNG outputs
+results/      monthly_summary.csv, rainy_seasons.csv, lag_correlation.csv
+tests/        grid, file parsing and each Spark step on small synthetic data
 ```
 
-## Running it
+## Background
 
-The notebook was written for Google Colab.
+The VCI-based approach follows the paper reviewed for the course, [*Using Satellite Images for Drought Monitoring: A Knowledge Discovery Approach*](https://www.researchgate.net/publication/260248307_Using_Satellite_Images_for_Drought_Monitoring_A_Knowledge_Discovery_Approach). That paper also measures how far NDVI deviates from its long-term normal, and uses VCI, rather than relying on a fixed value.
 
-1. Download the data (it isn't in the repo because it's about 280 MB):
-   - CHIRPS: <https://data.chc.ucsb.edu/products/CHIRPS-2.0/africa_3-monthly/tifs/>. Get `data.2024.050607.tiff` through `data.2025.020304.tiff`.
-   - MOD13A3 v061: <https://lpdaac.usgs.gov/products/mod13a3v061/> (a free NASA Earthdata login is needed). Get tiles h20v10, h21v10 and h20v11 for Jul 2024 – Mar 2025.
-2. Put them in Google Drive at `MyDrive/chirp_tiff/` and `MyDrive/ndvi_hdf/`.
-3. Mount Drive first: run the `drive.mount` cell before the TIFF conversion cell. Then run the rest from top to bottom.
-
-## Tools
-
-Python, PySpark 3.5, GDAL, tifffile, pandas, matplotlib, Google Colab.
+- Kogan, F. N. (1995). Application of vegetation index and brightness temperature for drought detection. *Advances in Space Research* 15(11).
+- Funk, C. et al. (2015). The climate hazards infrared precipitation with stations (CHIRPS). *Scientific Data* 2, 150066.
+- Didan, K. (2021). MODIS/Terra Vegetation Indices Monthly L3 Global 1km SIN Grid V061. NASA LP DAAC.

@@ -5,6 +5,7 @@
 *.zip
 data/
 *.csv
+!results/*.csv
 
 # Spark / Python
 spark-*/
